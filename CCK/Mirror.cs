@@ -84,6 +84,9 @@ namespace Nox.CCK.Mirror {
 		/// <summary>Frustum planes of the camera being rendered, reused (CalculateFrustumPlanes allocates).</summary>
 		private readonly Plane[] _frustum = new Plane[6];
 
+		/// <summary>Whether this mirror already rendered its reflection during the current frame.</summary>
+		private int _renderedFrame = -1;
+
 		/// <summary>
 		/// Forces the settings of the session on this mirror, whatever its own switches say: what the personal
 		/// mirror needs, since the sliders of the settings are the only thing that drives it.
@@ -207,23 +210,26 @@ namespace Nox.CCK.Mirror {
 		}
 
 		private void OnBeginCameraRendering(Camera cam) {
-			// Only render for Game/SceneView cameras
 			if (cam.cameraType != CameraType.Game && cam.cameraType != CameraType.SceneView)
 				return;
 
-			// Skip our own camera
+			if (cam.cameraType == CameraType.SceneView && Application.isPlaying)
+				return;
+
 			if (_mirrorCamera && cam == _mirrorCamera)
 				return;
 
-			// Prevent recursion
 			if (s_IsRendering)
 				return;
 
-			// Check if enabled and visible
+			// A stereo frame renders one camera per eye, and this mirror renders both eyes itself in a single
+			// pass: the callback of the second eye would draw the exact same two textures again.
+			if (_renderedFrame == Time.frameCount)
+				return;
+
 			if (!enabled || !_renderer || !_renderer.enabled)
 				return;
 
-			// Check visibility (is the mirror on screen?)
 			if (!_renderer.isVisible)
 				return;
 
@@ -231,7 +237,8 @@ namespace Nox.CCK.Mirror {
 			if (!GeometryUtility.TestPlanesAABB(_frustum, _renderer.bounds))
 				return;
 
-			s_IsRendering = true;
+			s_IsRendering  = true;
+			_renderedFrame = Time.frameCount;
 
 			try {
 				RenderMirror(cam);
@@ -254,7 +261,6 @@ namespace Nox.CCK.Mirror {
 
 			try {
 				if (cam.stereoEnabled) {
-					// VR mode - render both eyes
 					RenderEye(cam, Camera.StereoscopicEye.Left, _reflectionTextureLeft);
 					RenderEye(cam, Camera.StereoscopicEye.Right, _reflectionTextureRight);
 
@@ -265,7 +271,6 @@ namespace Nox.CCK.Mirror {
 						_texturesAssigned = true;
 					}
 				} else {
-					// Non-VR mode
 					RenderEye(cam, Camera.StereoscopicEye.Left, _reflectionTextureLeft);
 
 					if (!_texturesAssigned) {
@@ -348,43 +353,37 @@ namespace Nox.CCK.Mirror {
 			var mirrorPos = transform.position;
 			var mirrorNormal = transform.up;
 
-			// Calculate reflection plane
 			var d = -Vector3.Dot(mirrorNormal, mirrorPos) - _clipPlaneOffset;
 			var reflectionPlane = new Vector4(mirrorNormal.x, mirrorNormal.y, mirrorNormal.z, d);
 
-			// Calculate reflection matrix
 			var reflectionMatrix = CalculateReflectionMatrix(reflectionPlane);
 
-			// Reflect the eye's world-space position (extracted from the eye view matrix)
-			// for a consistent camera position (used by shading's cameraPos).
 			var eyePos = eyeView.inverse.MultiplyPoint(Vector3.zero);
 			var reflectedPos = reflectionMatrix.MultiplyPoint(eyePos);
 
-			// Setup mirror camera: reflect the world, then view it through the eye's
-			// own matrices so per-eye IPD is preserved without any double/triple counting.
 			_mirrorCamera.transform.position = reflectedPos;
 			_mirrorCamera.transform.rotation = sourceCam.transform.rotation;
 			_mirrorCamera.projectionMatrix = projMatrix;
 			_mirrorCamera.worldToCameraMatrix = eyeView * reflectionMatrix;
 
-			// Oblique projection for near clipping at mirror plane
-			var clipPlane = CameraHelper.CameraSpacePlane(_mirrorCamera, mirrorPos, mirrorNormal, _clipPlaneOffset, 1.0f);
+			var clipPlane = CameraHelper.CameraSpacePlane(
+				_mirrorCamera,
+				mirrorPos,
+				mirrorNormal,
+				_clipPlaneOffset,
+				1.0f
+			);
 			_mirrorCamera.projectionMatrix = _mirrorCamera.CalculateObliqueMatrix(clipPlane);
 
-			// Render settings: the layers are the ones the player picked, nothing is forced out here.
 			_mirrorCamera.cullingMask = ReflectionLayers.value;
 			_mirrorCamera.targetTexture = target;
 
-			// Restore any CameraChop-hidden bones so the mirror sees the full avatar,
-			// then re-hide them afterwards for the primary first-person camera.
 			CameraChop.RestoreAllScales();
 
-			// Render with inverted culling
 			GL.invertCulling = true;
 			RenderPipeline.SubmitRenderRequest(_mirrorCamera, new UniversalRenderPipeline.SingleCameraRequest { destination = target });
 			GL.invertCulling = false;
 
-			// Re-apply first-person bone hiding so the source camera render is unaffected.
 			CameraChop.HideAllForCamera(sourceCam);
 		}
 
@@ -444,12 +443,10 @@ namespace Nox.CCK.Mirror {
 		}
 
 		private void OnDrawGizmosSelected() {
-			// Draw mirror plane
 			Gizmos.color = Color.cyan;
 			Gizmos.matrix = transform.localToWorldMatrix;
 			Gizmos.DrawWireCube(Vector3.zero, new Vector3(1, 0.01f, 1));
 
-			// Draw UP direction (mirror normal)
 			Gizmos.color = Color.green;
 			Gizmos.DrawLine(Vector3.zero, Vector3.up * 0.5f);
 			Gizmos.DrawSphere(Vector3.up * 0.5f, 0.02f);
