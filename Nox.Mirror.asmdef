@@ -13,6 +13,7 @@
         "Nox.Settings",
         "Nox.CCK.Mirror",
         "Nox.UI",
+        "Nox.CCK.UI",
         "Nox.Scripting",
         "Nox.CCK.Scripting",
         "Nox.Sessions",

@@ -4,7 +4,6 @@ using Nox.CCK.Mods.Events;
 using Nox.CCK.Mods.Initializers;
 using Nox.Sessions;
 using Nox.UI;
-using UnityEngine;
 
 namespace Nox.Mirror {
 	/// <summary>
@@ -15,20 +14,40 @@ namespace Nox.Mirror {
 		/// <summary>Core API of this mod, needed to fetch the assets of the menu.</summary>
 		static internal IClientModCoreAPI API { get; private set; }
 
+		private static IUiAPI UiAPI
+			=> API?.ModAPI
+				?.GetMod("ui")
+				?.GetInstance<IUiAPI>();
+
 		private EventSubscription[] _events = Array.Empty<EventSubscription>();
+		private uint[]              _documents = Array.Empty<uint>();
 
 		public void OnInitializeClient(IClientModCoreAPI api) {
 			API = api;
 			_events = new[] {
-				API.EventAPI.Subscribe("widget_request", OnWidgetRequest),
 				API.EventAPI.Subscribe("session_current_changed", OnSessionCurrentChanged)
 			};
+
+			var documents = UiAPI?.Documents;
+
+			if (documents != null)
+				_documents = new[] {
+					documents.Register(MirrorWidget.Generator())
+				};
 
 			// Nothing is emitted for the session that is already current when the mod loads.
 			Watch(MirrorModule.CurrentSession, null);
 		}
 
 		public void OnDisposeClient() {
+			var documents = UiAPI?.Documents;
+
+			if (documents != null)
+				foreach (var document in _documents)
+					documents.Unregister(document);
+
+			_documents = Array.Empty<uint>();
+
 			foreach (var subscription in _events)
 				API?.EventAPI?.Unsubscribe(subscription);
 
@@ -69,22 +88,6 @@ namespace Nox.Mirror {
 		private static void OnDataChanged(string[] key, object value, object previous) {
 			if (MirrorModule.IsPersonal(key) && value is bool)
 				PersonalMirrorSpawner.Apply();
-		}
-
-		/// <summary>Answers the widget request of the player menu with the personal mirror button.</summary>
-		/// <param name="context">Request: menu id and the container the widgets go in.</param>
-		private static void OnWidgetRequest(EventData context) {
-			if (!context.TryGet(0, out int menuId))
-				return;
-			if (!context.TryGet(1, out RectTransform parent))
-				return;
-
-			var menu = API?.ModAPI
-				?.GetMod("ui")
-				?.GetInstance<IUiAPI>()
-				?.Get<IMenu>(menuId);
-			if (MirrorWidget.TryMake(menu, parent, out var widget))
-				context.Callback(widget.Item2, widget.Item1);
 		}
 	}
 }
