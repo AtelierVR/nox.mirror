@@ -88,6 +88,14 @@ namespace Nox.CCK.Mirror {
 		private int _renderedFrame = -1;
 
 		/// <summary>
+		/// Camera waiting for its reflection to be rendered. The render is submitted outside the render
+		/// loop (see <see cref="RenderPending"/>): a nested <c>SubmitRenderRequest</c> issued from inside
+		/// another camera's rendering breaks URP's job scheduling (<c>ZBinningJob</c>) and the reflection
+		/// probe data.
+		/// </summary>
+		private Camera _pendingCamera;
+
+		/// <summary>
 		/// Forces the settings of the session on this mirror, whatever its own switches say: what the personal
 		/// mirror needs, since the sliders of the settings are the only thing that drives it.
 		/// </summary>
@@ -105,10 +113,20 @@ namespace Nox.CCK.Mirror {
 			EnsureMirrorMaterial();
 
 			RenderOrder.Subscribe(OnBeginCameraRendering, RenderPhase.Capture);
+
+#if UNITY_EDITOR
+			// There is no LateUpdate outside the play mode: the Scene view still needs its mirror.
+			UnityEditor.EditorApplication.update += RenderPending;
+#endif
 		}
 
 		private void OnDisable() {
 			RenderOrder.Unsubscribe(OnBeginCameraRendering);
+
+#if UNITY_EDITOR
+			UnityEditor.EditorApplication.update -= RenderPending;
+#endif
+
 			Cleanup();
 		}
 
@@ -213,8 +231,14 @@ namespace Nox.CCK.Mirror {
 			if (cam.cameraType != CameraType.Game && cam.cameraType != CameraType.SceneView)
 				return;
 
-			if (cam.cameraType == CameraType.SceneView && Application.isPlaying)
+			if (cam.cameraType == CameraType.SceneView) {
+#if UNITY_EDITOR
+				if (!IsSceneViewVisible(cam))
+					return;
+#else
 				return;
+#endif
+			}
 
 			if (_mirrorCamera && cam == _mirrorCamera)
 				return;
@@ -237,8 +261,45 @@ namespace Nox.CCK.Mirror {
 			if (!GeometryUtility.TestPlanesAABB(_frustum, _renderer.bounds))
 				return;
 
-			s_IsRendering  = true;
 			_renderedFrame = Time.frameCount;
+			_pendingCamera = cam;
+		}
+
+		private void LateUpdate()
+			=> RenderPending();
+
+#if UNITY_EDITOR
+		/// <summary>
+		/// Tells whether a scene view camera belongs to a scene view currently on screen. Unity keeps the camera
+		/// of a scene view docked behind another tab alive, without ever rendering it: only a scene view that is
+		/// displayed needs its reflection, in the play mode as well as outside of it.
+		/// </summary>
+		private static bool IsSceneViewVisible(Camera cam) {
+			foreach (var view in UnityEditor.SceneView.sceneViews) {
+				var sceneView = view as UnityEditor.SceneView;
+
+				if (!sceneView || sceneView.camera != cam)
+					continue;
+
+				return sceneView.position.width > 0f
+					&& sceneView.position.height > 0f
+					&& cam.pixelWidth > 0
+					&& cam.pixelHeight > 0;
+			}
+
+			return false;
+		}
+#endif
+
+		/// <summary>Renders the reflection requested by the camera callback, once, outside the render loop.</summary>
+		private void RenderPending() {
+			var cam = _pendingCamera;
+			_pendingCamera = null;
+
+			if (!cam || s_IsRendering)
+				return;
+
+			s_IsRendering = true;
 
 			try {
 				RenderMirror(cam);
