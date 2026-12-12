@@ -7,8 +7,7 @@
         "Unity.RenderPipelines.Universal.Runtime",
         "Nox.CCK",
         "Nox.Interactions",
-        "Nox.CCK.Interactions"
-    ],
+        "Nox.CCK.Interactions"],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
