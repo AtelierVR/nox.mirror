@@ -47,9 +47,6 @@ namespace Nox.CCK.Mirror {
 				? MirrorSettings.ReflectionLayers
 				: _reflectionLayers;
 
-		[Header("Performance")]
-		[SerializeField] private bool _disablePixelLights = true;
-
 		[Header("Rendering")]
 		[SerializeField] private float _clipPlaneOffset = 0.07f;
 
@@ -64,6 +61,12 @@ namespace Nox.CCK.Mirror {
 		private bool _texturesAssigned;
 		private int _lastTextureWidth;
 		private int _lastTextureHeight;
+
+		/// <summary>Pose of each eye in the head frame, captured once per source camera (see <see cref="CaptureEyes"/>).</summary>
+		private Camera _eyeCaptureCamera;
+		private bool _eyesCaptured;
+		private Matrix4x4 _eyeLeftLocal;
+		private Matrix4x4 _eyeRightLocal;
 
 		private static readonly int LeftEyeTextureId = Shader.PropertyToID("_LeftEyeTexture");
 		private static readonly int RightEyeTextureId = Shader.PropertyToID("_RightEyeTexture");
@@ -114,21 +117,41 @@ namespace Nox.CCK.Mirror {
 
 			RenderOrder.Subscribe(OnBeginCameraRendering, RenderPhase.Capture);
 
+			// After the poses of the frame: the rig writes them in the render loop (see XRFollow), so a mirror drawn
+			// from LateUpdate reflects the pose of the previous frame and trails the head by one.
+			BeforeRender.Subscribe(RenderPending, BeforeRenderPhase.Draw);
+
 #if UNITY_EDITOR
-			// There is no LateUpdate outside the play mode: the Scene view still needs its mirror.
-			UnityEditor.EditorApplication.update += RenderPending;
+			// There is no render loop outside the play mode: the Scene view still needs its mirror.
+			UnityEditor.EditorApplication.update += RenderPendingInEditor;
 #endif
 		}
 
 		private void OnDisable() {
 			RenderOrder.Unsubscribe(OnBeginCameraRendering);
 
+			BeforeRender.Unsubscribe(RenderPending);
+
 #if UNITY_EDITOR
-			UnityEditor.EditorApplication.update -= RenderPending;
+			UnityEditor.EditorApplication.update -= RenderPendingInEditor;
 #endif
 
 			Cleanup();
 		}
+
+#if UNITY_EDITOR
+		/// <summary>
+		/// Feeds the Scene view outside the play mode. In the play mode the editor tick runs before the poses of the
+		/// frame are written (see <c>XRFollow</c>): taking the pending camera there drew the reflection from the pose
+		/// of the previous frame and left nothing for the BeforeRender pass to draw.
+		/// </summary>
+		private void RenderPendingInEditor() {
+			if (Application.isPlaying)
+				return;
+
+			RenderPending();
+		}
+#endif
 
 		private void EnsureMirrorMaterial() {
 			if (_renderer == null)
@@ -170,6 +193,7 @@ namespace Nox.CCK.Mirror {
 			urpData.requiresColorOption = CameraOverrideOption.Off;
 			urpData.requiresDepthOption = CameraOverrideOption.Off;
 			urpData.renderPostProcessing = false;
+			urpData.volumeLayerMask = 0;
 		}
 
 		private void EnsureRenderTextures(Camera cam) {
@@ -183,6 +207,8 @@ namespace Nox.CCK.Mirror {
 				sourceHeight = cam.pixelHeight;
 			}
 
+			// ResolutionScale has to stay in this ceiling: in stereo the reflection is drawn for two eyes, and a
+			// reflection sized without that scale comes out blurry on the resolutions the setting offers.
 			var maxSize = cam.stereoEnabled
 				? Mathf.Min(_maxResolution, Mathf.RoundToInt(MirrorSettings.StereoMaxResolution * ResolutionScale))
 				: _maxResolution;
@@ -265,9 +291,6 @@ namespace Nox.CCK.Mirror {
 			_pendingCamera = cam;
 		}
 
-		private void LateUpdate()
-			=> RenderPending();
-
 #if UNITY_EDITOR
 		/// <summary>
 		/// Tells whether a scene view camera belongs to a scene view currently on screen. Unity keeps the camera
@@ -316,34 +339,28 @@ namespace Nox.CCK.Mirror {
 			SyncSettings(cam);
 			_mirrorCamera.enabled = false;
 
-			var pixelLightCount = QualitySettings.pixelLightCount;
-			if (_disablePixelLights)
-				QualitySettings.pixelLightCount = 0;
+			if (cam.stereoEnabled && !CaptureEyes(cam))
+				return;
 
-			try {
-				if (cam.stereoEnabled) {
-					RenderEye(cam, Camera.StereoscopicEye.Left, _reflectionTextureLeft);
-					RenderEye(cam, Camera.StereoscopicEye.Right, _reflectionTextureRight);
+			if (cam.stereoEnabled) {
+				RenderEye(cam, Camera.StereoscopicEye.Left, _reflectionTextureLeft);
+				RenderEye(cam, Camera.StereoscopicEye.Right, _reflectionTextureRight);
 
-					if (!_texturesAssigned) {
-						_propertyBlock.SetTexture(LeftEyeTextureId, _reflectionTextureLeft);
-						_propertyBlock.SetTexture(RightEyeTextureId, _reflectionTextureRight);
-						_renderer.SetPropertyBlock(_propertyBlock);
-						_texturesAssigned = true;
-					}
-				} else {
-					RenderEye(cam, Camera.StereoscopicEye.Left, _reflectionTextureLeft);
-
-					if (!_texturesAssigned) {
-						_propertyBlock.SetTexture(LeftEyeTextureId, _reflectionTextureLeft);
-						_propertyBlock.SetTexture(RightEyeTextureId, _reflectionTextureLeft);
-						_renderer.SetPropertyBlock(_propertyBlock);
-						_texturesAssigned = true;
-					}
+				if (!_texturesAssigned) {
+					_propertyBlock.SetTexture(LeftEyeTextureId, _reflectionTextureLeft);
+					_propertyBlock.SetTexture(RightEyeTextureId, _reflectionTextureRight);
+					_renderer.SetPropertyBlock(_propertyBlock);
+					_texturesAssigned = true;
 				}
-			} finally {
-				if (_disablePixelLights)
-					QualitySettings.pixelLightCount = pixelLightCount;
+			} else {
+				RenderEye(cam, Camera.StereoscopicEye.Left, _reflectionTextureLeft);
+
+				if (!_texturesAssigned) {
+					_propertyBlock.SetTexture(LeftEyeTextureId, _reflectionTextureLeft);
+					_propertyBlock.SetTexture(RightEyeTextureId, _reflectionTextureLeft);
+					_renderer.SetPropertyBlock(_propertyBlock);
+					_texturesAssigned = true;
+				}
 			}
 		}
 
@@ -393,19 +410,73 @@ namespace Nox.CCK.Mirror {
 			_mirrorCamera.allowHDR               = cam.allowHDR;
 			_mirrorCamera.allowMSAA              = cam.allowMSAA;
 			_mirrorCamera.allowDynamicResolution = cam.allowDynamicResolution;
-			_mirrorCamera.useOcclusionCulling    = cam.useOcclusionCulling;
-			_mirrorCamera.renderingPath          = cam.renderingPath;
+		}
+
+		/// <summary>
+		/// Layers a reflection draws: the ones of the settings without the ones a reflection never renders
+		/// (see <see cref="MirrorSettings.UnreflectedLayers"/>). The UI carries the menus, the nameplates, the hover glow
+		/// and the mirror panels themselves: drawn again by every reflection pass, the personal menu alone cost its
+		/// 211 graphics per pass (measured: 666 draw calls with the menu open against 150 without).
+		/// </summary>
+		private int ReflectionLayerMask() {
+			var mask = ReflectionLayers.value;
+
+			foreach (var name in MirrorSettings.UnreflectedLayers) {
+				var layer = LayerMask.NameToLayer(name);
+
+				if (layer >= 0)
+					mask &= ~(1 << layer);
+			}
+
+			return mask;
+		}
+
+		private static readonly Matrix4x4 FlipZ = Matrix4x4.Scale(new Vector3(1f, 1f, -1f));
+
+		private static Matrix4x4 CameraPose(Transform transform)
+			=> Matrix4x4.TRS(transform.position, transform.rotation, Vector3.one);
+
+		/// <summary>
+		/// Pose of each eye in the head frame, read once from the stereo view matrices. The two eyes of one snapshot
+		/// give their midpoint, so the offset carries none of the pose the runtime latched them with - a reflection
+		/// drawn from that pose trails the head by a frame, the head transform being the pose of the frame (see
+		/// <c>XRFollow</c>).
+		/// </summary>
+		private bool CaptureEyes(Camera cam) {
+			if (_eyeCaptureCamera == cam && _eyesCaptured)
+				return true;
+
+			var left  = cam.GetStereoViewMatrix(Camera.StereoscopicEye.Left);
+			var right = cam.GetStereoViewMatrix(Camera.StereoscopicEye.Right);
+			if (left.determinant == 0f || right.determinant == 0f)
+				return false;
+
+			var leftPose  = left.inverse * FlipZ;
+			var rightPose = right.inverse * FlipZ;
+			var mid       = ((Vector3)leftPose.GetColumn(3) + (Vector3)rightPose.GetColumn(3)) * 0.5f;
+
+			// The pair is the pose the runtime latched: its midpoint and the rotation the eyes share. Inverting that
+			// pose leaves the offset of each eye in the head frame - the rotation has to go with it, a translation
+			// alone would keep the world rotation of the eye and compose it twice with the head.
+			var latched = Matrix4x4.TRS(mid, leftPose.rotation, Vector3.one);
+
+			_eyeLeftLocal  = latched.inverse * leftPose;
+			_eyeRightLocal = latched.inverse * rightPose;
+			_eyeCaptureCamera = cam;
+			_eyesCaptured     = true;
+			return true;
 		}
 
 		private void RenderEye(Camera sourceCam, Camera.StereoscopicEye eye, RenderTexture target) {
 			var stereo = sourceCam.stereoEnabled;
 
-			var eyeView = stereo
-				? sourceCam.GetStereoViewMatrix(eye)
-				: sourceCam.worldToCameraMatrix;
-
-			if (stereo && RenderOrder.TryGetFrameViewMatrix(sourceCam, out var frameView))
-				eyeView = sourceCam.worldToCameraMatrix * frameView.inverse * eyeView;
+			// The pose of the frame is the one the head transform carries: the XR runtime hands out its view and eye
+			// matrices for the pose of the previous frame. What is taken from the eyes is their offset in the head.
+			var head    = CameraPose(sourceCam.transform);
+			var eyePose = stereo && _eyesCaptured
+				? head * (eye == Camera.StereoscopicEye.Left ? _eyeLeftLocal : _eyeRightLocal)
+				: head;
+			var eyeView = FlipZ * eyePose.inverse;
 
 			var projMatrix = stereo
 				? sourceCam.GetStereoProjectionMatrix(eye)
@@ -436,7 +507,7 @@ namespace Nox.CCK.Mirror {
 			);
 			_mirrorCamera.projectionMatrix = _mirrorCamera.CalculateObliqueMatrix(clipPlane);
 
-			_mirrorCamera.cullingMask = ReflectionLayers.value;
+                        _mirrorCamera.cullingMask = ReflectionLayerMask();
 			_mirrorCamera.targetTexture = target;
 
 			CameraChop.RestoreAllScales();
