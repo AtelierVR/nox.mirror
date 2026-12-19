@@ -72,7 +72,9 @@ Material:
     - _DstBlendAlpha: 0
     - _OcclusionStrength: 1
     - _QueueOffset: 0
+    - _ReceiveFog: 0
     - _SampleGI: 0
+    - _ScreenSpaceReflectionsContributeTransparent: 1
     - _Smoothness: 0.5
     - _SmoothnessTextureChannel: 0
     - _SpecularHighlights: 1
