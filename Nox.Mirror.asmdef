@@ -17,7 +17,8 @@
         "Nox.Scripting",
         "Nox.CCK.Scripting",
         "Nox.Sessions",
-        "Nox.Entities"
+        "Nox.Entities",
+        "Nox.Audio"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

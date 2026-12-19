@@ -75,6 +75,12 @@
       "register": "git+https://github.com/AtelierVR/nox.sessions.git"
     },
     {
+      "id": "audio",
+      "type": "depends",
+      "version": ">=1.0.0",
+      "register": "git+https://github.com/AtelierVR/nox.audio.git"
+    },
+    {
       "id": "com.unity.modules.xr",
       "type": "depends",
       "register": "upm+com.unity.modules.xr@1.0.0"

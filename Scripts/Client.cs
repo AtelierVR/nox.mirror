@@ -24,6 +24,8 @@ namespace Nox.Mirror {
 
 		public void OnInitializeClient(IClientModCoreAPI api) {
 			API = api;
+
+			PersonalMirrorSpawner.LoadSound();
 			_events = new[] {
 				API.EventAPI.Subscribe("session_current_changed", OnSessionCurrentChanged)
 			};

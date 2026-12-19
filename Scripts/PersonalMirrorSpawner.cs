@@ -1,3 +1,5 @@
+using Cysharp.Threading.Tasks;
+using Nox.Audio;
 using Nox.CCK.Mirror;
 using Nox.CCK.Utils;
 using UnityEngine;
@@ -18,10 +20,19 @@ namespace Nox.Mirror {
 	/// </summary>
 	public static class PersonalMirrorSpawner {
 		/// <summary>Prefab of the panel, in the assets of this mod.</summary>
-		private const string PrefabPath = "prefabs/personal_mirror.prefab";
+		private const string PREFAB_PATH = "prefabs/personal_mirror.prefab";
 
 		/// <summary>Distance between the view and the panel, in metres.</summary>
-		private const float Distance = 1.1f;
+		private const float DISTANCE = 1.1f;
+
+		/// <summary>Sound of a panel taken in front of the player.</summary>
+		private const string SPAWN_SOUND = "ui:Audios/menu/open.wav";
+
+		/// <summary>Sound of a panel removed.</summary>
+		private const string CLOSE_SOUND = "ui:Audios/menu/close.wav";
+
+		private static AudioClip _spawnClip;
+		private static AudioClip _closeClip;
 
 		/// <summary>Raised when the session allows or refuses the personal mirror.</summary>
 		public static readonly UnityEvent<bool> OnAllowedChanged = new();
@@ -87,9 +98,9 @@ namespace Nox.Mirror {
 				return spawned;
 			}
 
-			var asset = Main.CoreAPI?.AssetAPI?.GetAsset<GameObject>(PrefabPath);
+			var asset = Main.CoreAPI?.AssetAPI?.GetAsset<GameObject>(PREFAB_PATH);
 			if (!asset) {
-				Logger.LogError($"Personal mirror prefab not found: {PrefabPath}");
+				Logger.LogError($"Personal mirror prefab not found: {PREFAB_PATH}");
 				return null;
 			}
 
@@ -98,8 +109,36 @@ namespace Nox.Mirror {
 			panel.ApplySettings();
 			Place(panel.transform);
 			OnSpawnChanged.Invoke(true);
+			PlaySpawn();
 			return panel;
 		}
+
+		/// <summary>Loads the spawn and close sounds ahead of the first panel, so spawning does not wait for the asset API.</summary>
+		public static void LoadSound()
+			=> LoadClips().Forget();
+
+		private static async UniTaskVoid LoadClips() {
+			var assets = Main.CoreAPI?.AssetAPI;
+			if (assets == null)
+				return;
+
+			_spawnClip = await assets.GetAssetAsync<AudioClip>(SPAWN_SOUND);
+			_closeClip = await assets.GetAssetAsync<AudioClip>(CLOSE_SOUND);
+		}
+
+		private static IAudioAPI Audio
+			=> Main.CoreAPI?.ModAPI
+				?.GetMod("audio")
+				?.GetInstance<IAudioAPI>();
+
+		private static void PlaySpawn()
+			=> Play(_spawnClip);
+
+		private static void PlayClose()
+			=> Play(_closeClip);
+
+		private static void Play(AudioClip clip)
+			=> Audio?.Play(clip, new AudioPlaybackOptions { Channel = "ui" });
 
 		/// <summary>
 		/// Takes the personal mirror in front of the player, or removes the one already spawned: what a click on
@@ -121,13 +160,21 @@ namespace Nox.Mirror {
 			if (!scene.IsValid())
 				return;
 
+			var removed = false;
+
 			foreach (var root in scene.GetRootGameObjects()) {
 				if (!root)
 					continue;
 
-				foreach (var panel in root.GetComponentsInChildren<PersonalMirror>(true))
+				foreach (var panel in root.GetComponentsInChildren<PersonalMirror>(true)) {
 					panel.gameObject.Destroy();
+					removed = true;
+				}
 			}
+
+			if (removed)
+				PlayClose();
+
 			OnSpawnChanged.Invoke(false);
 		}
 
@@ -171,7 +218,7 @@ namespace Nox.Mirror {
 			// The panel is vertical and its normal - the up axis of the object, see Mirror - points back at
 			// the player, which is the pose a grab gives it (see GrabPose.Facing).
 			panel.SetPositionAndRotation(
-				view.position + forward * Distance,
+				view.position + forward * DISTANCE,
 				Quaternion.LookRotation(Vector3.up, -forward)
 			);
 		}
